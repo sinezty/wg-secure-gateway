@@ -27,10 +27,11 @@ ask() {
     if [[ -n "${!var}" ]]; then
         return
     fi
-    if [[ -t 0 ]]; then
+    if [[ -r /dev/tty && -w /dev/tty ]]; then
+        printf "%b" "$prompt" > /dev/tty
+        read -r _input < /dev/tty
+    elif [[ -t 0 ]]; then
         read -r -p "$prompt" _input
-    elif [[ -e /dev/tty ]] && read -r -p "$prompt" _input < /dev/tty 2>/dev/null; then
-        :
     else
         _input="$default"
     fi
