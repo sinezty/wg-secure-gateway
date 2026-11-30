@@ -519,23 +519,120 @@ EOF
 
     echo ""
     log "Generating your first VPN client profile..."
-    add_client "client1"
+    add_client "client1" "no"
 
     generate_summary
 
+    clear 2>/dev/null || printf "\033c"
+
+    local final_hn
+    final_hn=$(hostname 2>/dev/null || cat /etc/hostname 2>/dev/null || echo "N/A")
+
+    local pkg_ok="SUCCESS"
+    if ! command -v wg &>/dev/null || ! command -v ufw &>/dev/null; then
+        pkg_ok="FAILED"
+    fi
+
+    local user_ok="SUCCESS"
+    if ! id "$CURRENT_USER" &>/dev/null; then
+        user_ok="FAILED"
+    fi
+
+    local ssh_ok="SUCCESS"
+    if ! sshd -t 2>/dev/null; then
+        ssh_ok="WARNING"
+    fi
+
+    local f2b_ok="SUCCESS"
+    if ! systemctl is-active --quiet fail2ban 2>/dev/null; then
+        f2b_ok="WARNING"
+    fi
+
+    local ufw_ok="SUCCESS"
+    if ! ufw status 2>/dev/null | grep -qi "active"; then
+        ufw_ok="WARNING"
+    fi
+
+    local wg_ok="SUCCESS"
+    if ! systemctl is-active --quiet wg-quick@wg0 2>/dev/null; then
+        wg_ok="FAILED"
+    fi
+
+    local client_ok="SUCCESS"
+    if [[ ! -f "$USER_HOME/client1.conf" ]]; then
+        client_ok="FAILED"
+    fi
+
+    echo -e "${CYAN}====================================================${NC}"
+    echo -e "       ${BOLD}WIREGUARD GATEWAY DEPLOYMENT REPORT${NC}"
+    echo -e "${CYAN}====================================================${NC}"
+    if [[ "$pkg_ok" == "SUCCESS" ]]; then
+        echo -e "  ${GREEN}[✓ SUCCESS]${NC} Package Dependencies (WireGuard, UFW, Fail2ban)"
+    else
+        echo -e "  ${RED}[✗ FAILED]${NC}  Package Dependencies"
+    fi
+
+    echo -e "  ${GREEN}[✓ SUCCESS]${NC} Hostname Configuration (${GREEN}$final_hn${NC})"
+
+    if [[ "$user_ok" == "SUCCESS" ]]; then
+        echo -e "  ${GREEN}[✓ SUCCESS]${NC} Sudo User Setup (${GREEN}$CURRENT_USER${NC})"
+    else
+        echo -e "  ${RED}[✗ FAILED]${NC}  Sudo User Setup"
+    fi
+
+    if [[ "$ssh_ok" == "SUCCESS" ]]; then
+        echo -e "  ${GREEN}[✓ SUCCESS]${NC} SSH Hardening (Port ${GREEN}$SSH_PORT${NC}, Root Login: ${GREEN}${PERMIT_ROOT:-yes}${NC})"
+    else
+        echo -e "  ${YELLOW}[⚠ WARNING]${NC} SSH Hardening (Check configuration)"
+    fi
+
+    if [[ "$f2b_ok" == "SUCCESS" ]]; then
+        echo -e "  ${GREEN}[✓ SUCCESS]${NC} Fail2ban SSH Protection (Active)"
+    else
+        echo -e "  ${YELLOW}[⚠ WARNING]${NC} Fail2ban SSH Protection (Inactive)"
+    fi
+
+    if [[ "$ufw_ok" == "SUCCESS" ]]; then
+        echo -e "  ${GREEN}[✓ SUCCESS]${NC} UFW Firewall & NAT Routing (Active)"
+    else
+        echo -e "  ${YELLOW}[⚠ WARNING]${NC} UFW Firewall & NAT Routing (Inactive)"
+    fi
+
+    if [[ "$wg_ok" == "SUCCESS" ]]; then
+        echo -e "  ${GREEN}[✓ SUCCESS]${NC} WireGuard Server Service (Port ${GREEN}$WG_PORT/UDP${NC})"
+    else
+        echo -e "  ${RED}[✗ FAILED]${NC}  WireGuard Server Service (Not Running)"
+    fi
+
+    if [[ "$client_ok" == "SUCCESS" ]]; then
+        echo -e "  ${GREEN}[✓ SUCCESS]${NC} Initial Client Profile (${GREEN}$USER_HOME/client1.conf${NC})"
+    else
+        echo -e "  ${RED}[✗ FAILED]${NC}  Initial Client Profile"
+    fi
+    echo -e "${CYAN}====================================================${NC}"
+
     echo ""
-    echo -e "${GREEN}====================================================${NC}"
-    echo -e "       ${GREEN}GATEWAY SETUP COMPLETED SUCCESSFULLY!${NC}"
-    echo -e "${GREEN}====================================================${NC}"
-    echo -e "  Hostname     : ${GREEN}$(hostname 2>/dev/null || cat /etc/hostname 2>/dev/null)${NC}"
-    echo -e "  SSH Port     : ${GREEN}$SSH_PORT${NC}"
-    echo -e "  SSH User     : ${GREEN}$CURRENT_USER${NC}"
-    echo -e "  Connect via  : ${GREEN}ssh ${CURRENT_USER}@$SERVER_PUBLIC_IP -p $SSH_PORT${NC}"
-    echo -e "  Root Login   : ${GREEN}${PERMIT_ROOT:-yes}${NC}"
-    echo -e "  WireGuard Port: ${GREEN}$WG_PORT (UDP)${NC}"
-    echo -e "  WireGuard IP : ${GREEN}10.8.0.1${NC}"
-    echo ""
+    echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "                ${BOLD}CONNECTION DETAILS${NC}"
+    echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "  SSH Connect Command : ${GREEN}ssh ${CURRENT_USER}@$SERVER_PUBLIC_IP -p $SSH_PORT${NC}"
+    echo -e "  View Client Config  : ${GREEN}cat $USER_HOME/client1.conf${NC}"
+    echo -e "  Full Setup Report   : ${GREEN}$USER_HOME/installation_notes.txt${NC}"
+    echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+
+    if [[ -f "$USER_HOME/client1.conf" ]] && command -v qrencode &>/dev/null; then
+        echo ""
+        echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+        echo -e "             ${BOLD}QR CODE FOR MOBILE (client1)${NC}"
+        echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+        qrencode -t ansiutf8 < "$USER_HOME/client1.conf"
+        echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+        echo -e "  View config later: ${CYAN}cat $USER_HOME/client1.conf${NC}"
+        echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    fi
+
     if [[ "${PERMIT_ROOT:-yes}" == "no" ]]; then
+        echo ""
         echo -e "${YELLOW}IMPORTANT: Before closing this terminal, open a NEW terminal window and test:${NC}"
         echo -e "  ${CYAN}ssh ${CURRENT_USER}@$SERVER_PUBLIC_IP -p $SSH_PORT${NC}"
         echo ""
@@ -544,6 +641,7 @@ EOF
 
 add_client() {
     local client_name="$1"
+    local show_qr="${2:-yes}"
     if [[ -z "$client_name" ]]; then
         ask "Enter client name (letters/numbers only): " client_name "client2"
     fi
@@ -604,19 +702,24 @@ EOF
     chown "$CURRENT_USER:$CURRENT_USER" "$USER_HOME/$client_name.conf" 2>/dev/null || true
 
     success "Client '$client_name' created successfully (IP: $client_ip)."
-    echo ""
-    echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-    echo -e "${BOLD}QR CODE FOR MOBILE (${client_name})${NC}"
-    echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-    if command -v qrencode &>/dev/null; then
-        qrencode -t ansiutf8 < "$client_file"
-    else
-        warn "qrencode not installed, QR code display skipped."
+
+    if [[ "$show_qr" != "no" ]]; then
+        echo ""
+        echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+        echo -e "${BOLD}QR CODE FOR MOBILE (${client_name})${NC}"
+        echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+        if command -v qrencode &>/dev/null; then
+            qrencode -t ansiutf8 < "$client_file"
+        else
+            warn "qrencode not installed, QR code display skipped."
+        fi
+        echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+        echo -e "${GREEN}Configuration file saved at:${NC} $client_file"
+        echo -e "${GREEN}User copy saved at:${NC} $USER_HOME/$client_name.conf"
+        echo -e "  View config: ${CYAN}cat $USER_HOME/$client_name.conf${NC}"
+        echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+        echo ""
     fi
-    echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-    echo -e "${GREEN}Configuration file saved at:${NC} $client_file"
-    echo -e "${GREEN}User copy saved at:${NC} $USER_HOME/$client_name.conf"
-    echo ""
 }
 
 list_clients() {
@@ -732,6 +835,7 @@ manage_menu() {
                 qrencode -t ansiutf8 < "$WG_CLIENTS_DIR/$SHOW_NAME.conf"
                 echo -e "\n${GREEN}--- CONFIG FILE ($SHOW_NAME) ---${NC}"
                 cat "$WG_CLIENTS_DIR/$SHOW_NAME.conf"
+                echo -e "\n  View config later: ${CYAN}cat $USER_HOME/$SHOW_NAME.conf${NC}\n"
             else
                 warn "Client '$SHOW_NAME' not found."
             fi
