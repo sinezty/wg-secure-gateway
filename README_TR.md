@@ -10,7 +10,6 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Shell](https://img.shields.io/badge/Shell-Bash-green.svg)](install.sh)
-[![CI](https://github.com/sinezty/wg-secure-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/sinezty/wg-secure-gateway/actions/workflows/ci.yml)
 
 </div>
 
@@ -26,7 +25,8 @@ Tek bir bash script ile yeni bir VPS veya sunucuyu dakikalar içinde **tam güve
 
 - 🔧 **Tek Komutla Kurulum** — Debian 11/12/13, Ubuntu 20.04/22.04/24.04+, Raspbian, DietPi, Armbian tam otomatik
 - 👥 **Çoklu İstemci (Client) Yönetimi** — İstediğiniz zaman yeni profil ekleyin, listeyin, QR kodunu görün veya silin
-- 🔒 **SSH Güçlendirme** — Dinamik port algılama, root giriş kontrolü, deneme sınırı, oturum zaman aşımı (Ubuntu 24.04 socket uyumlu)
+- 🏷️ **Hostname Yapılandırması** — Karmaşık/anlamsız cloud VPS hostnamelerini tespit edip temiz özel bir isim verme imkanı (`/etc/hosts` çözünürlüğü ile birlikte)
+- 🔒 **SSH Güçlendirme & Kilitlenme Koruması** — Kullanılmayan rastgele yüksek port önerisi (bot taramalarını %99 keser), root ile bağlanıldığında otomatik sudo kullanıcısı (`adm1n1s`) oluşturma ve SSH anahtarlarını aktarma (Ubuntu 24.04 socket uyumlu)
 - 🌐 **WireGuard VPN** — Kernel seviyesinde yüksek hızlı VPN, otomatik anahtar üretimi
 - 🧱 **Güvenlik Duvarı (UFW)** — UFW native routing (`ufw route allow`), gelen trafiği engelleme, izole NAT masquerade
 - 🛡️ **Fail2ban (Journald Backend)** — SSH brute-force koruması (modern Debian 12 ve Ubuntu 24.04 ile %100 uyumlu)
@@ -87,11 +87,14 @@ Script interaktif olarak sizi yönlendirir:
 
 | Ayar | Varsayılan | Açıklama |
 |------|-----------|----------|
+| Sunucu Hostname | Mevcut Hostname | İsteğe bağlı sunucu adını değiştirme (`/etc/hostname` ve `/etc/hosts` güncellenir) |
 | WireGuard Port | 41194 | VPN tüneli için UDP portu |
+| SSH Port | Rastgele (20000–55000) | Kullanılmayan önerilen yüksek port (veya mevcut portu koruma) |
+| Sudo Kullanıcısı | adm1n1s | Root ile çalıştırıldığında otomatik oluşturulur, SSH anahtarları aktarılır |
 | DNS Sağlayıcı | Cloudflare | VPN client'larının kullanacağı DNS (tablo aşağıda) |
 | Otomatik Güncellemeler | Evet | unattended-upgrades ile güvenlik yamaları |
 | UFW Sıfırlama | Hayır | Mevcut güvenlik duvarı kurallarını sıfırlama seçeneği |
-| Root Girişi Kapatma | Evet | SSH root erişimini engeller (root iseniz güvenliğiniz için açık tutulur) |
+| Root Girişi Kapatma | Evet | Doğrudan SSH root girişini engeller (sudo kullanıcısı doğrulandıktan sonra) |
 
 ### DNS Sağlayıcıları
 

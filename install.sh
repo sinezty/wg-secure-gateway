@@ -1,16 +1,11 @@
 #!/bin/bash
 
-# =============================================================================
 # WireGuard Gateway & SSH Security Hardening Suite
-# Support: Debian 11/12/13, Ubuntu 20.04/22.04/24.04+, Raspbian, DietPi, Armbian
-# Purpose: Seamless installation on minimal systems, NAT protection and high security.
-# =============================================================================
+# https://github.com/sinezty/wg-secure-gateway
 
-# PATH correction (for minimal systems)
 export PATH=$PATH:/sbin:/usr/sbin:/usr/local/sbin:/usr/local/bin:/usr/bin:/bin
 export DEBIAN_FRONTEND=noninteractive
 
-# --- COLORS AND LOGGING ---
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
@@ -27,7 +22,6 @@ success() { echo -e "${GREEN}[OK]${NC} $1" | tee -a "$LOG_FILE"; }
 warn() { echo -e "${YELLOW}[WARNING]${NC} $1" | tee -a "$LOG_FILE"; }
 error() { echo -e "${RED}[ERROR]${NC} $1" | tee -a "$LOG_FILE"; exit 1; }
 
-# Helper: read from /dev/tty if stdin is not a terminal (e.g. curl | bash)
 ask() {
     local prompt="$1" var="$2" default="$3" _input
     if [[ -n "${!var}" ]]; then
@@ -44,7 +38,6 @@ ask() {
     eval "$var=\"\$_input\""
 }
 
-# --- 1. PREREQUISITE AND PERMISSION CHECKS ---
 check_prerequisites() {
     if [[ $EUID -ne 0 ]]; then
         error "This script must be run with root privileges! (e.g. sudo bash $0)"
@@ -54,7 +47,6 @@ check_prerequisites() {
         error "Cannot detect operating system: /etc/os-release not found."
     fi
 
-    # Source OS information
     # shellcheck disable=SC1091
     . /etc/os-release
     OS_ID="${ID:-unknown}"
@@ -75,7 +67,6 @@ check_prerequisites() {
     esac
 }
 
-# --- HELPER: GET REAL USER & HOME DIRECTORY ---
 get_user_info() {
     CURRENT_USER="${SUDO_USER:-$USER}"
     if [[ -z "$CURRENT_USER" || "$CURRENT_USER" == "root" ]]; then
@@ -89,7 +80,6 @@ get_user_info() {
     fi
 }
 
-# --- HELPER: DETECT NETWORK INTERFACE AND EXTERNAL IP ---
 detect_network() {
     log "Detecting primary network interface..."
     NET_INTERFACE=$(ip -4 route ls | grep default | awk '{print $5}' | head -n1)
@@ -122,7 +112,35 @@ detect_network() {
     log "Server Public Endpoint: $SERVER_PUBLIC_IP"
 }
 
-# --- HELPER: DETECT ACTIVE SSH PORT ---
+is_port_in_use() {
+    local port="$1"
+    if command -v ss &>/dev/null; then
+        ss -tuln | grep -qE "[: ]${port}\b"
+    elif command -v netstat &>/dev/null; then
+        netstat -tuln | grep -qE "[: ]${port}\b"
+    elif [[ -f /proc/net/tcp ]]; then
+        local hex_port
+        hex_port=$(printf '%04X' "$port")
+        grep -qiE ":${hex_port}\b" /proc/net/tcp /proc/net/tcp6 2>/dev/null
+    else
+        return 1
+    fi
+}
+
+get_random_unused_port() {
+    local candidate
+    local attempts=0
+    while [[ $attempts -lt 100 ]]; do
+        candidate=$(( (RANDOM % 35000) + 20000 ))
+        if [[ "$candidate" -ne "${WG_PORT:-41194}" ]] && ! is_port_in_use "$candidate"; then
+            echo "$candidate"
+            return 0
+        fi
+        attempts=$((attempts + 1))
+    done
+    echo "41122"
+}
+
 detect_ssh_port() {
     local detected_port
     detected_port=$(sshd -T 2>/dev/null | grep -i '^port ' | awk '{print $2}' | head -n1)
@@ -130,10 +148,9 @@ detect_ssh_port() {
         detected_port=$(grep -i '^Port ' /etc/ssh/sshd_config | awk '{print $2}' | head -n1)
     fi
     SSH_PORT=${detected_port:-22}
-    log "Detected SSH port: $SSH_PORT"
+    log "Detected current SSH port: $SSH_PORT"
 }
 
-# --- 2. PACKAGE INSTALLATION ---
 install_packages() {
     log "Updating package repositories..."
     local retry=0
@@ -147,10 +164,7 @@ install_packages() {
         sleep 3
     done
 
-    # Notice: We intentionally do NOT install resolvconf/openresolv on the server.
-    # On modern Ubuntu (22.04/24.04), installing resolvconf breaks systemd-resolved (127.0.0.53).
-    # WireGuard server does not need resolvconf; only clients parsing 'DNS =' directives do.
-    local required_pkgs="wireguard wireguard-tools iptables iproute2 procps curl wget ufw fail2ban python3-systemd qrencode unattended-upgrades"
+    local required_pkgs="wireguard wireguard-tools iptables iproute2 procps curl wget ufw fail2ban python3-systemd qrencode unattended-upgrades sudo"
 
     log "Installing required packages: $required_pkgs"
     # shellcheck disable=SC2086
@@ -167,17 +181,114 @@ install_packages() {
     success "Required packages successfully installed."
 }
 
-# --- 3. SSH HARDENING ---
 configure_ssh() {
     log "Configuring SSH security hardening..."
     detect_ssh_port
     mkdir -p /etc/ssh/sshd_config.d/
 
+    local suggested_port
+    suggested_port=$(get_random_unused_port)
+
+    echo ""
+    echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "${YELLOW}SSH Port Hardening (Port 22 Protection)${NC}"
+    echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "  Current SSH port: ${GREEN}$SSH_PORT${NC}"
+    echo -e "  Default port 22 is continuously targeted by automated botnet scans."
+    echo -e "  Changing to a random high port eliminates 99% of unauthorized scan noise."
+    echo -e "  Suggested unused random port: ${GREEN}$suggested_port${NC}"
+    echo ""
+
+    local port_choice=""
+    ask "Enter SSH Port [$suggested_port] (enter '$SSH_PORT' to keep current): " port_choice "$suggested_port"
+
+    if [[ "$port_choice" =~ ^[0-9]+$ ]] && [[ "$port_choice" -ge 1 && "$port_choice" -le 65535 ]]; then
+        if is_port_in_use "$port_choice" && [[ "$port_choice" -ne "$SSH_PORT" ]]; then
+            warn "Port $port_choice is currently in use by another service! Keeping port $SSH_PORT."
+        elif [[ "$port_choice" -eq "${WG_PORT:-41194}" ]]; then
+            warn "Port $port_choice conflicts with WireGuard port! Keeping port $SSH_PORT."
+        else
+            SSH_PORT="$port_choice"
+        fi
+    else
+        warn "Invalid port entered. Keeping current SSH port: $SSH_PORT."
+    fi
+    log "SSH will be configured on port: $SSH_PORT"
+
     local permit_root="yes"
     if [[ "$IS_ROOT_USER" == "true" ]]; then
-        warn "Logged in directly as root without a secondary sudo user."
-        warn "Root login will remain ENABLED to prevent total lockout."
-        permit_root="yes"
+        echo ""
+        echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+        echo -e "${YELLOW}SSH User & Root Login Security${NC}"
+        echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+        echo -e "  You are currently logged in directly as ${RED}root${NC}."
+        echo -e "  Best practice: Create a dedicated sudo user, copy authorized SSH keys,"
+        echo -e "  and disable direct root login to protect against automated brute-force attacks."
+        echo ""
+
+        local create_user_choice="y"
+        ask "Create a new dedicated sudo user now? (Recommended) (y/n) [y]: " create_user_choice "y"
+
+        if [[ "$create_user_choice" == "y" || "$create_user_choice" == "Y" ]]; then
+            local new_username=""
+            while [[ -z "$new_username" ]]; do
+                ask "Enter new username [adm1n1s]: " new_username "adm1n1s"
+                if id "$new_username" &>/dev/null; then
+                    warn "User '$new_username' already exists. Using this existing user."
+                    break
+                elif [[ ! "$new_username" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_-]*$ ]]; then
+                    warn "Invalid username. Must contain only alphanumeric characters, '_' or '-'."
+                    new_username=""
+                fi
+            done
+
+            if ! id "$new_username" &>/dev/null; then
+                useradd -m -s /bin/bash "$new_username" 2>/dev/null || useradd --badname -m -s /bin/bash "$new_username" 2>/dev/null || error "Failed to create user '$new_username'."
+                usermod -aG sudo "$new_username" 2>/dev/null || usermod -aG wheel "$new_username" 2>/dev/null || true
+                log "Created user '$new_username' with sudo privileges."
+
+                if [[ -t 0 ]] || [[ -e /dev/tty ]]; then
+                    echo -e "${YELLOW}Set a password for '$new_username' (required for sudo commands):${NC}"
+                    passwd "$new_username"
+                else
+                    warn "Non-interactive environment: set password manually using 'passwd $new_username'."
+                fi
+            else
+                usermod -aG sudo "$new_username" 2>/dev/null || usermod -aG wheel "$new_username" 2>/dev/null || true
+            fi
+
+            local new_user_home
+            new_user_home=$(getent passwd "$new_username" | cut -d: -f6)
+            [[ -z "$new_user_home" ]] && new_user_home="/home/$new_username"
+            local user_ssh_dir="$new_user_home/.ssh"
+
+            mkdir -p "$user_ssh_dir" && chmod 700 "$user_ssh_dir"
+            if [[ -f /root/.ssh/authorized_keys ]]; then
+                cp /root/.ssh/authorized_keys "$user_ssh_dir/authorized_keys"
+                chmod 600 "$user_ssh_dir/authorized_keys"
+                log "Copied SSH authorized_keys to $user_ssh_dir/authorized_keys."
+            fi
+            chown -R "$new_username:$new_username" "$user_ssh_dir"
+
+            CURRENT_USER="$new_username"
+            USER_HOME="$new_user_home"
+            IS_ROOT_USER=false
+
+            success "Dedicated sudo user '$new_username' is ready."
+
+            local disable_root_ans="y"
+            ask "Disable direct SSH Root Login now that '$new_username' is configured? (y/n) [y]: " disable_root_ans "y"
+            if [[ "$disable_root_ans" == "y" || "$disable_root_ans" == "Y" ]]; then
+                permit_root="no"
+                log "Direct root login will be disabled."
+            else
+                permit_root="yes"
+                warn "Direct root login will remain enabled."
+            fi
+        else
+            warn "Root login will remain ENABLED to prevent total lockout."
+            permit_root="yes"
+        fi
     else
         ask "Disable SSH Root Login? (Recommended: you are logged in as '$CURRENT_USER') (y/n) [y]: " DISABLE_ROOT "y"
         if [[ "$DISABLE_ROOT" == "y" || "$DISABLE_ROOT" == "Y" ]]; then
@@ -188,26 +299,23 @@ configure_ssh() {
             warn "Root login will remain enabled."
         fi
     fi
+    PERMIT_ROOT="$permit_root"
 
-    # Determine existing PasswordAuthentication preference if present
     local pass_auth="yes"
     if sshd -T 2>/dev/null | grep -qi '^passwordauthentication no'; then
         pass_auth="no"
         log "Preserving existing SSH setting: PasswordAuthentication no (key-only)"
     fi
 
-    # Backup existing custom config if present
     if [[ -f /etc/ssh/sshd_config.d/99-custom.conf ]]; then
         cp /etc/ssh/sshd_config.d/99-custom.conf /etc/ssh/sshd_config.d/99-custom.conf.bak 2>/dev/null || true
     fi
 
-    # Ensure main sshd_config includes sshd_config.d/*.conf
     if [[ -f /etc/ssh/sshd_config ]] && ! grep -qiE '^\s*Include\s+/etc/ssh/sshd_config.d/\*\.conf' /etc/ssh/sshd_config; then
         echo -e "\nInclude /etc/ssh/sshd_config.d/*.conf" >> /etc/ssh/sshd_config
     fi
 
     cat > /etc/ssh/sshd_config.d/99-custom.conf <<EOF
-# WireGuard Gateway SSH Hardening
 Port $SSH_PORT
 PermitRootLogin $permit_root
 PasswordAuthentication $pass_auth
@@ -217,13 +325,11 @@ ClientAliveInterval 300
 ClientAliveCountMax 2
 EOF
 
-    # Test configuration before restarting service
     if ! sshd -t; then
         warn "SSHD syntax test failed! Reverting SSH custom config..."
         rm -f /etc/ssh/sshd_config.d/99-custom.conf
         [[ -f /etc/ssh/sshd_config.d/99-custom.conf.bak ]] && mv /etc/ssh/sshd_config.d/99-custom.conf.bak /etc/ssh/sshd_config.d/99-custom.conf
     else
-        # Compatible with Ubuntu 24.04 (ssh.socket) and older distros (ssh.service / sshd.service)
         if systemctl is-active --quiet ssh.socket; then
             systemctl reload ssh.socket >> "$LOG_FILE" 2>&1 || true
         elif systemctl list-units --type=service | grep -q "ssh.service"; then
@@ -235,12 +341,10 @@ EOF
     fi
 }
 
-# --- 4. FAIL2BAN CONFIGURATION ---
 configure_fail2ban() {
     log "Configuring Fail2ban with systemd journal backend..."
     mkdir -p /etc/fail2ban/jail.d/
 
-    # Uses systemd backend which is fully compatible with Debian 12 (no rsyslog) and Ubuntu 24.04
     cat > /etc/fail2ban/jail.d/ssh-hardening.local <<EOF
 [DEFAULT]
 bantime = 1h
@@ -258,7 +362,6 @@ EOF
     success "Fail2ban enabled and monitoring SSH (port $SSH_PORT)."
 }
 
-# --- 5. SYSTEM KERNEL & FIREWALL CONFIGURATION ---
 configure_firewall() {
     log "Enabling IP forwarding in kernel..."
     cat > /etc/sysctl.d/99-wireguard.conf <<EOF
@@ -274,31 +377,66 @@ EOF
         ufw --force reset >> "$LOG_FILE" 2>&1 || true
     fi
 
-    # Set default policies
     ufw default deny incoming >> "$LOG_FILE" 2>&1 || true
     ufw default allow outgoing >> "$LOG_FILE" 2>&1 || true
 
-    # Allow SSH and WireGuard port
     ufw allow "$SSH_PORT/tcp" comment "SSH Port" >> "$LOG_FILE" 2>&1 || true
     ufw allow "$WG_PORT/udp" comment "WireGuard VPN" >> "$LOG_FILE" 2>&1 || true
 
-    # Allow routed forwarding specifically for WireGuard without opening global forwarding
     ufw route allow in on wg0 out on "$NET_INTERFACE" >> "$LOG_FILE" 2>&1 || true
     ufw route allow in on "$NET_INTERFACE" out on wg0 >> "$LOG_FILE" 2>&1 || true
 
-    # Enable UFW
     ufw --force enable >> "$LOG_FILE" 2>&1 || true
     success "Firewall (UFW) configured: SSH ($SSH_PORT/tcp) and WireGuard ($WG_PORT/udp) opened."
 }
 
-# --- 6. INITIAL SERVER INSTALLATION ---
 install_wireguard_server() {
     echo -e "${YELLOW}Please configure installation settings (Press Enter for defaults):${NC}\n"
 
+    local current_hn
+    current_hn=$(hostname 2>/dev/null || cat /etc/hostname 2>/dev/null || echo "")
+
+    echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "${YELLOW}Server Hostname Configuration${NC}"
+    echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    [[ -n "$current_hn" ]] && echo -e "  Current Hostname: ${GREEN}$current_hn${NC}\n"
+
+    local change_hn_choice="n"
+    ask "Change server hostname? (y/n) [n]: " change_hn_choice "n"
+
+    if [[ "$change_hn_choice" == "y" || "$change_hn_choice" == "Y" ]]; then
+        local new_hn=""
+        while [[ -z "$new_hn" ]]; do
+            ask "Enter new hostname: " new_hn ""
+            new_hn=$(echo "$new_hn" | tr '[:upper:]' '[:lower:]' | tr -s ' ' '-')
+            if [[ -z "$new_hn" ]]; then
+                warn "Hostname cannot be empty."
+            elif [[ ! "$new_hn" =~ ^[a-z0-9][a-z0-9.-]*[a-z0-9]$ ]]; then
+                warn "Invalid hostname format. Use lowercase alphanumeric characters and hyphens."
+                new_hn=""
+            fi
+        done
+
+        if command -v hostnamectl &>/dev/null && systemctl is-active --quiet dbus 2>/dev/null; then
+            hostnamectl set-hostname "$new_hn" 2>/dev/null || true
+        fi
+        echo "$new_hn" > /etc/hostname
+        hostname "$new_hn" 2>/dev/null || true
+
+        if grep -q "127.0.1.1" /etc/hosts 2>/dev/null; then
+            sed -i "s/127\.0\.1\.1.*/127.0.1.1 $new_hn/" /etc/hosts
+        else
+            echo -e "\n127.0.1.1 $new_hn" >> /etc/hosts
+        fi
+
+        log "Hostname updated to: $new_hn"
+        success "Server hostname set to '$new_hn'."
+    fi
+
+    echo ""
     ask "WireGuard Port [41194]: " INPUT_WG "41194"
     WG_PORT="${INPUT_WG:-41194}"
 
-    # DNS Selection
     echo ""
     echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo -e "${YELLOW}Client DNS Configuration${NC}"
@@ -330,19 +468,13 @@ install_wireguard_server() {
 
     ask "Enable automatic security updates? (y/n) [y]: " AUTO_UP "y"
 
-    # Install packages
     install_packages
-
-    # Detect network and ports
     detect_network
     detect_ssh_port
-
-    # Security steps
     configure_ssh
     configure_fail2ban
     configure_firewall
 
-    # Automated security updates
     if [[ "$AUTO_UP" == "y" || "$AUTO_UP" == "Y" ]]; then
         if command -v unattended-upgrade >/dev/null 2>&1; then
             echo "unattended-upgrades unattended-upgrades/enable_auto_updates boolean true" | debconf-set-selections 2>/dev/null || true
@@ -351,18 +483,15 @@ install_wireguard_server() {
         fi
     fi
 
-    # Generate Server Keys
     mkdir -p "$WG_DIR" "$WG_CLIENTS_DIR"
     chmod 700 "$WG_DIR"
     local server_priv; server_priv=$(wg genkey)
     local server_pub; server_pub=$(echo "$server_priv" | wg pubkey)
 
-    # Save server details
     echo "$server_priv" > "$WG_DIR/server_private.key"
     echo "$server_pub" > "$WG_DIR/server_public.key"
     chmod 600 "$WG_DIR"/server_*.key
 
-    # Save meta parameters for peer generation
     cat > "$WG_DIR/params" <<EOF
 SERVER_PUB_IP="$SERVER_PUBLIC_IP"
 SERVER_PUB_KEY="$server_pub"
@@ -372,8 +501,6 @@ CLIENT_DNS="$CLIENT_DNS"
 EOF
     chmod 600 "$WG_DIR/params"
 
-    # Write Server Configuration
-    # Uses clean in-interface iptables PostUp/PostDown to manage NAT forwarding
     cat > "$WG_DIR/wg0.conf" <<EOF
 [Interface]
 Address = 10.8.0.1/24
@@ -385,21 +512,35 @@ PostDown = iptables -D FORWARD -i %i -j ACCEPT; iptables -D FORWARD -o %i -m sta
 EOF
     chmod 600 "$WG_DIR/wg0.conf"
 
-    # Enable and start WireGuard service
     systemctl enable wg-quick@wg0 >> "$LOG_FILE" 2>&1 || true
     systemctl restart wg-quick@wg0 >> "$LOG_FILE" 2>&1 || error "Failed to start WireGuard service."
     success "WireGuard server service active on UDP port $WG_PORT."
 
-    # Add initial client
     echo ""
     log "Generating your first VPN client profile..."
     add_client "client1"
 
-    # Installation summary
     generate_summary
+
+    echo ""
+    echo -e "${GREEN}====================================================${NC}"
+    echo -e "       ${GREEN}GATEWAY SETUP COMPLETED SUCCESSFULLY!${NC}"
+    echo -e "${GREEN}====================================================${NC}"
+    echo -e "  Hostname     : ${GREEN}$(hostname 2>/dev/null || cat /etc/hostname 2>/dev/null)${NC}"
+    echo -e "  SSH Port     : ${GREEN}$SSH_PORT${NC}"
+    echo -e "  SSH User     : ${GREEN}$CURRENT_USER${NC}"
+    echo -e "  Connect via  : ${GREEN}ssh ${CURRENT_USER}@$SERVER_PUBLIC_IP -p $SSH_PORT${NC}"
+    echo -e "  Root Login   : ${GREEN}${PERMIT_ROOT:-yes}${NC}"
+    echo -e "  WireGuard Port: ${GREEN}$WG_PORT (UDP)${NC}"
+    echo -e "  WireGuard IP : ${GREEN}10.8.0.1${NC}"
+    echo ""
+    if [[ "${PERMIT_ROOT:-yes}" == "no" ]]; then
+        echo -e "${YELLOW}IMPORTANT: Before closing this terminal, open a NEW terminal window and test:${NC}"
+        echo -e "  ${CYAN}ssh ${CURRENT_USER}@$SERVER_PUBLIC_IP -p $SSH_PORT${NC}"
+        echo ""
+    fi
 }
 
-# --- 7. CLIENT MANAGEMENT FUNCTIONS ---
 add_client() {
     local client_name="$1"
     if [[ -z "$client_name" ]]; then
@@ -413,7 +554,6 @@ add_client() {
         return 1
     fi
 
-    # Read server parameters
     if [[ -f "$WG_DIR/params" ]]; then
         # shellcheck disable=SC1091
         . "$WG_DIR/params"
@@ -421,7 +561,6 @@ add_client() {
         error "Server params file not found ($WG_DIR/params)."
     fi
 
-    # Find the next available IP address in 10.8.0.x
     local next_ip=2
     while grep -q "10\.8\.0\.$next_ip/" "$WG_DIR/wg0.conf" 2>/dev/null; do
         next_ip=$((next_ip + 1))
@@ -431,11 +570,9 @@ add_client() {
     done
     local client_ip="10.8.0.$next_ip"
 
-    # Generate client keys
     local client_priv; client_priv=$(wg genkey)
     local client_pub; client_pub=$(echo "$client_priv" | wg pubkey)
 
-    # Append peer to server config
     cat >> "$WG_DIR/wg0.conf" <<EOF
 # Peer: $client_name
 [Peer]
@@ -444,10 +581,8 @@ AllowedIPs = $client_ip/32
 
 EOF
 
-    # Apply live to wireguard interface without restarting
     wg set wg0 peer "$client_pub" allowed-ips "$client_ip/32" 2>/dev/null || true
 
-    # Generate client configuration file
     mkdir -p "$WG_CLIENTS_DIR"
     local client_file="$WG_CLIENTS_DIR/$client_name.conf"
     cat > "$client_file" <<EOF
@@ -464,7 +599,6 @@ PersistentKeepalive = 25
 EOF
     chmod 600 "$client_file"
 
-    # Copy to user's home directory for easy retrieval
     cp "$client_file" "$USER_HOME/$client_name.conf" 2>/dev/null || true
     chown "$CURRENT_USER:$CURRENT_USER" "$USER_HOME/$client_name.conf" 2>/dev/null || true
 
@@ -515,27 +649,21 @@ revoke_client() {
         return 1
     fi
 
-    # Read client's public key from private key
     local c_priv; c_priv=$(grep -m1 '^PrivateKey' "$WG_CLIENTS_DIR/$client_to_remove.conf" | awk '{print $3}')
     local c_pub; c_pub=$(echo "$c_priv" | wg pubkey 2>/dev/null)
 
-    # Remove peer dynamically from WireGuard
     if [[ -n "$c_pub" ]]; then
         wg set wg0 peer "$c_pub" remove 2>/dev/null || true
     fi
 
-    # Remove from wg0.conf
-    # Removes the comment line and the [Peer] block
     sed -i "/# Peer: $client_to_remove/,+4d" "$WG_DIR/wg0.conf" 2>/dev/null || true
 
-    # Remove config file
     rm -f "$WG_CLIENTS_DIR/$client_to_remove.conf"
     rm -f "$USER_HOME/$client_to_remove.conf"
 
     success "Client '$client_to_remove' has been completely revoked."
 }
 
-# --- 8. SUMMARY REPORT ---
 generate_summary() {
     local notes_file="$USER_HOME/installation_notes.txt"
     cat > "$notes_file" <<EOF
@@ -543,10 +671,14 @@ generate_summary() {
 WIREGUARD & SSH INSTALLATION REPORT ($(date))
 ==================================================
 
+[SYSTEM]
+Hostname: $(hostname 2>/dev/null || cat /etc/hostname 2>/dev/null || echo "N/A")
+
 [SSH HARDENING]
 Port: $SSH_PORT
+SSH User: $CURRENT_USER
 Command: ssh ${CURRENT_USER}@$SERVER_PUBLIC_IP -p $SSH_PORT
-Root Login: $permit_root
+Root Login: ${PERMIT_ROOT:-yes}
 
 [WIREGUARD GATEWAY]
 Port: $WG_PORT (UDP)
@@ -568,7 +700,6 @@ EOF
     success "Installation report saved to: $notes_file"
 }
 
-# --- 9. INTERACTIVE MENU (WHEN ALREADY INSTALLED) ---
 manage_menu() {
     echo -e "${CYAN}====================================================${NC}"
     echo -e "   ${BOLD}WIREGUARD GATEWAY MANAGEMENT PANEL${NC}"
@@ -631,7 +762,6 @@ manage_menu() {
     esac
 }
 
-# --- MAIN EXECUTION ---
 echo -e "${CYAN}====================================================${NC}"
 echo -e "   ${BOLD}WIREGUARD GATEWAY & SSH SECURITY HARDENING${NC}"
 echo -e "${CYAN}====================================================${NC}"
@@ -639,7 +769,6 @@ echo -e "${CYAN}====================================================${NC}"
 check_prerequisites
 get_user_info
 
-# Non-interactive CLI flag support
 if [[ "$1" == "--add-client" ]]; then
     add_client "$2"
     exit 0
@@ -654,7 +783,6 @@ elif [[ "$1" == "--status" ]]; then
     exit 0
 fi
 
-# Check if already installed
 if [[ -f "$WG_DIR/wg0.conf" ]] && systemctl is-active --quiet wg-quick@wg0; then
     manage_menu
 else
